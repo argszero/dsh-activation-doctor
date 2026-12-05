@@ -110,6 +110,16 @@ const EXTRA = [
   // so pinning it would add a package the suite never reaches.
   '@deepseek-ai/dsh-error',
   '@deepseek-ai/dsh-storage-domain',
+  // The tool service's two providers. `dsh-tools` is the service definition; it
+  // offers `ctx.tools` only once a composition selects a root (`setRoot`, the
+  // registry) and an executor (`setExecutor`). A profile mounts them, and the
+  // suite that calls `activation_status` needs the executor, so leaving them out
+  // measured a composition no deployment has ever had — the line's own builds
+  // are what `publishedAt` keeps honest: the registry appears at
+  // `0.2.3-alpha.3` and the executor stops at `0.2.3-alpha.2`, so each line gets
+  // exactly the providers it ships.
+  '@deepseek-ai/dsh-tool-registry-native',
+  '@deepseek-ai/dsh-tool-executor-native',
 ]
 
 /**
@@ -239,8 +249,12 @@ function probe(line) {
 
   try {
     install(dir, log, pins, line)
-    execFileSync('npm', ['test'], { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] })
-    log(`=== ${line}: PASS`)
+    // A line can pass with arms it structurally cannot run — a state its own
+    // loader refuses to construct. That is not the same reading as a clean pass,
+    // so the count rides along with the verdict instead of sitting in a log above.
+    const output = String(execFileSync('npm', ['test'], { cwd: dir, stdio: ['ignore', 'pipe', 'inherit'] }))
+    const skipped = Number(/^\u2139 skipped (\d+)$/m.exec(output)?.[1] ?? 0)
+    log(`=== ${line}: PASS${skipped > 0 ? ` (${skipped} skipped)` : ''}`)
     return true
   } catch (error) {
     if (error.stdout !== undefined) process.stdout.write(String(error.stdout))

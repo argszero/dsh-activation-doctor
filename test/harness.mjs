@@ -24,8 +24,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as doctor from '../lib/index.js'
 
 /** The loader's base URL: fixture specifiers resolve beside this file. */
@@ -47,6 +45,20 @@ function captureStderr() {
     /** Put the real sink back. */
     restore: () => { process.stderr.write = original },
   }
+}
+
+/**
+ * Whether a loader refusal is the one that validates `name` on an entry.
+ *
+ * `1.2.0-alpha.2` rejects a row with no `name` at create time and reports the
+ * reason as a schema issue; older loaders accept the same row as written. Read
+ * both spellings, because the issue list is the loader's own and its shape is
+ * not this harness's to depend on.
+ */
+function refusesMissingName(error) {
+  const issues = error?.issues
+  if (Array.isArray(issues)) return issues.some(issue => /name is required/.test(String(issue?.message ?? '')))
+  return /name is required/.test(String(error?.message ?? ''))
 }
 
 /**
@@ -83,19 +95,71 @@ export async function world(spec = {}) {
   // reproduces a plain cordis application, where `ctx.get` answers `undefined`.
   if (spec.profileContext !== undefined) ctx.provide('profileContext', spec.profileContext)
   await ctx.plugin(Loader, { baseUrl: BASE_URL })
-  // `SystemPrompt` first: the real `ToolRuntime` constructor wires its schema
-  // catalog into `ctx.systemPrompt`, so mounting it alone would leave a failed
-  // fiber and no registry at all — measured, not assumed.
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  if (ctx.get('tools') === undefined) throw new Error('harness: the tool registry did not come up')
+  // The composition a profile mounts, in the order the packages need it. Each
+  // link is a package of its own on the current lines, and mounting a subset
+  // leaves the chain pending rather than failing loudly: measured on
+  // `0.2.3-alpha.3`, `SystemPrompt` declares `inject: ['sessionProjections']`,
+  // `ToolRuntime` declares `inject: ['systemPrompt']`, and `ctx.tools` offers
+  // itself only once a registry root is selected — so a harness that mounted
+  // `SystemPrompt` and `ToolRuntime` alone brought up neither service and
+  // reported "the tool registry did not come up" about a tree no deployment has.
+  //
+  // A line that never shipped one of these simply does not have it installed,
+  // and that is how it reads here: the import fails and the link is skipped, so
+  // an older line composes exactly as it did. The failure of a link that *is*
+  // installed is kept and reported, because a provider that loads and then
+  // throws is a fact about the line, not an absence.
+  //
+  // The mountable value is the package's default export, never the module
+  // namespace: the namespace is a plain object with no `apply`, so handing it to
+  // `ctx.plugin` is refused as "invalid plugin". On every line measured the
+  // default is the plugin class itself — `SessionProjectionRegistry`,
+  // `SystemPrompt`, `ToolRuntime`.
+  const skipped = []
+  for (const provider of [
+    '@deepseek-ai/dsh-session-projection',
+    '@deepseek-ai/dsh-system-prompt',
+    '@deepseek-ai/dsh-tools',
+    '@deepseek-ai/dsh-tool-registry-native',
+    '@deepseek-ai/dsh-tool-executor-native',
+  ]) {
+    let module
+    try {
+      module = await import(provider)
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+      skipped.push(provider)
+      continue
+    }
+    const plugin = module.default ?? module
+    if (typeof plugin !== 'function' && typeof plugin?.apply !== 'function') {
+      throw new Error(`harness: ${provider} exported no mountable plugin`)
+    }
+    await ctx.plugin(plugin)
+  }
+  if (ctx.get('tools') === undefined) {
+    throw new Error(`harness: the tool registry did not come up${skipped.length > 0 ? ` (skipped: ${skipped.join(', ')})` : ''}`)
+  }
 
   const config = { debounceMs: 10, reportDir: join(home, 'logs'), ...(spec.config ?? {}) }
   // Entries first, the doctor last: a profile appends the doctor's row to the
   // composition, so it is the last entry created and it observes a tree that is
   // already being mounted. Creating it first would hide any ordering assumption.
+  // A row the launcher switched off before the loader ever saw it — a `--patch`
+  // row with no `name` at all — is accepted as written by loader `1.1.0` and
+  // refused by `1.2.0-alpha.2`, which validates `name` on create. The refusal is
+  // the line's own fact rather than a fixture mistake, so it is recorded here and
+  // the arms that need such a row skip with that reason instead of failing. What
+  // must not happen is the row silently going missing: `refusedUnnamedRows` is
+  // what a spec reads to tell "this line cannot hold the state" from "it held it".
+  const refusedUnnamedRows = []
   for (const entry of spec.entries ?? []) {
-    await ctx.loader.create(entry)
+    try {
+      await ctx.loader.create(entry)
+    } catch (error) {
+      if (entry.name !== undefined || !refusesMissingName(error)) throw error
+      refusedUnnamedRows.push(entry.id)
+    }
   }
   await ctx.loader.await()
   if (spec.doctor === 'direct') {
@@ -110,6 +174,8 @@ export async function world(spec = {}) {
     home,
     config,
     stderr,
+    /** Entries this line's loader refused for carrying no `name`; see above. */
+    refusedUnnamedRows,
     /** Create one more entry after startup, as a hot reload or a late mount does. */
     async mount(entry) {
       await ctx.loader.create(entry)
@@ -181,4 +247,41 @@ export async function waitFor(predicate, timeoutMs = 4000) {
 /** The fixture entry that registers a tool under a name another entry also uses. */
 export function collideEntry(id, suffix) {
   return { id, name: `./fixtures/collide-${suffix}.mjs` }
+}
+
+/**
+ * Run one registered tool the way a deployment does.
+ *
+ * The call shape belongs to the core, and it moved. `0.2.2-rc.5` and later take
+ * a batch of raw call blocks — `{calls: [{id, name, arguments}]}`, spelled the
+ * way the wire spells them, so `arguments` is still JSON text — and settle
+ * `{results: [{callId, result}], additionalContexts, concluded}`. The pinned
+ * `0.2.1-alpha.2` took the single call itself and returned its result.
+ *
+ * A root selector is the line's own evidence of which contract it carries:
+ * `setRoot` and `setExecutor` exist only where execution is batched, and the
+ * pinned line has neither. Handing one shape to the other line is a `TypeError`
+ * inside the core ("cannot read properties of undefined"), which reads as a
+ * failure of the tool rather than of the call — so the choice is made here, once,
+ * instead of at every call site.
+ *
+ * @param ctx - the world's context, whose `tools` service is the real one.
+ * @param name - the registered tool's name.
+ * @param args - its arguments, as an object.
+ * @returns the tool's own result, so a caller reads `content` on every line.
+ */
+export async function callTool(ctx, name, args = {}) {
+  const { tools } = ctx
+  const signal = new AbortController().signal
+  const callId = `call-${Math.random().toString(36).slice(2)}`
+  if (typeof tools.setRoot !== 'function' && typeof tools.setExecutor !== 'function') {
+    return tools.execute({ signal, callId, name, arguments: args })
+  }
+  const settled = await tools.execute({
+    signal,
+    calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
+  })
+  const entry = settled?.results?.find(candidate => candidate.callId === callId) ?? settled?.results?.[0]
+  if (entry?.result === undefined) throw new Error(`harness: ${name} settled no result`)
+  return entry.result
 }

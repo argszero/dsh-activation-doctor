@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { collideEntry, waitFor, world } from './harness.mjs'
+import { callTool, collideEntry, waitFor, world } from './harness.mjs'
 
 /** The module under test, through the package's own public surface. */
 const {
@@ -404,12 +404,7 @@ describe('the composition in a running process', () => {
     })
     try {
       assert.ok(await waitFor(() => w.stderr.text().includes('did not start')))
-      const result = await w.ctx.tools.execute({
-        signal: new AbortController().signal,
-        callId: 'call-composition',
-        name: 'activation_status',
-        arguments: {},
-      })
+      const result = await callTool(w.ctx, 'activation_status')
       const text = result.content?.[0]?.type === 'text' ? result.content[0].text : ''
       assert.match(text, /Every entry is active \(or switched off deliberately\)\./)
       assert.match(text, /1 profile bundle did not start/)
@@ -446,12 +441,7 @@ describe('the composition in a running process', () => {
       const [report] = reports(w.home)
       assert.doesNotMatch(report, /profileBundles:/, 'no claim is made about a profile that does not exist')
       assert.doesNotMatch(report, /profile composition/)
-      const result = await w.ctx.tools.execute({
-        signal: new AbortController().signal,
-        callId: 'call-no-profile',
-        name: 'activation_status',
-        arguments: {},
-      })
+      const result = await callTool(w.ctx, 'activation_status')
       const text = result.content?.[0]?.type === 'text' ? result.content[0].text : ''
       // Absent has to be legible: "nothing was composed badly" and "there was
       // nothing to compose" are different answers.
@@ -477,12 +467,7 @@ describe('the composition in a running process', () => {
       assert.match(report, /collide-b/, 'the entry sweep is untouched')
       assert.doesNotMatch(report, /profileBundles:/)
       assert.doesNotMatch(w.stderr.text(), /did not start/)
-      const result = await w.ctx.tools.execute({
-        signal: new AbortController().signal,
-        callId: 'call-off',
-        name: 'activation_status',
-        arguments: {},
-      })
+      const result = await callTool(w.ctx, 'activation_status')
       const text = result.content?.[0]?.type === 'text' ? result.content[0].text : ''
       assert.match(text, /collide-b/, 'the query still answers about the entries')
       assert.doesNotMatch(text, /profile bundle did not start/, 'the query is silent about the composition too')

@@ -364,39 +364,62 @@ admitted across the release lines.
 
 The peer ranges admit the harness lines this package was measured against:
 
-- `@deepseek-ai/dsh-tools` `0.1.7-rc.2`, `0.2.0-rc.2`, `0.2.1-alpha.2`
-- `@deepseek-ai/cordis` `4.0.4` and `4.0.5-alpha.1`
+- `@deepseek-ai/dsh-tools` `0.1.7-rc.2`, `0.2.0-rc.2`, `0.2.1-alpha.2`,
+  `0.2.2-rc.5`, `0.2.3-alpha.3`
+- `@deepseek-ai/cordis` `4.0.4`, `4.0.5-alpha.1`, `4.1.0`, `4.2.0-alpha.3`
 
 `node scripts/probe-lines.mjs` copies this package into a scratch tree per line,
 pins the whole line, installs, builds and runs the suite — the range is a claim
 nobody ran until that passes.
 
-### The two current lines are reached, and not admitted
+### The two current lines run the suite
 
-The same script now pins `0.2.2-rc.5` and `0.2.3-alpha.3` — the builds the `next`
-and `alpha` dist-tags carried on 2026-12-05 — where it used to assemble a tree
-that was not that line at all: the loader was left to npm, which satisfied it from
-this package's own `devDependencies` (a 4.0.5-alpha build) under cordis 4.1.0, and
-two packages the line imports appear in no `dsh-agent` peer list the script reads.
-Both are pinned now, and both lines get as far as the suite and stop inside the
-harness:
+The script pins `0.2.2-rc.5` and `0.2.3-alpha.3` — the builds the `next` and
+`alpha` dist-tags carried on 2026-12-05 — and reports what it measured:
 
-| line | how far it gets | what stops it |
-|---|---|---|
-| `0.2.2-rc.5` | the suite runs | the case that calls `activation_status` raises `TOOL_EXECUTOR_UNAVAILABLE`: a tool registry provider is its own package, and none is published for this line (`dsh-tool-registry-native` and `-ptc` start at `0.2.3-alpha.3`) |
-| `0.2.3-alpha.3` | the first test file | `ctx.tools` never comes up: this line wants `ctx.tools.setRoot()` from `@deepseek-ai/dsh-tool-registry-native`, and the harness does not mount it |
+| line | verdict |
+|---|---|
+| `0.2.2-rc.5` | passes, nothing skipped |
+| `0.2.3-alpha.3` | passes, 3 arms skipped |
 
-Nothing here was seen failing in the plugin: the harness is what fails, before an
-assertion about the doctor runs. Both lines stay out of the peer ranges above
-until they pass there, because the range is the measured set.
+Reaching them took three changes to the harness, each because the composition a
+deployment has is not the one this package's suite used to build:
 
-What "out" means here is worth stating exactly, because the two consumers of that
-range disagree about it. npm reads `>=0.2.1-alpha.1 <0.3.0` strictly: another
-`0.2.x` prerelease is admitted only when its own tuple is `0.2.1`, so it refuses
-both. The compatibility gate that pnpm — and `dsh plugin add` — applies reads the
-same range with `includePrerelease: true` and admits both. Admitting them on
-purpose is therefore not a threshold to nudge: it is one explicit segment per
-line, the same edit that brings that line's probe result with it.
+- **The service chain is mounted, in the order a profile uses.** `SystemPrompt`
+  declares `inject: ['sessionProjections']` and `ToolRuntime` declares
+  `inject: ['systemPrompt']`, so a harness that mounted only those two brought up
+  neither service and reported a missing tool registry about a tree no deployment
+  has. `SessionProjectionRegistry`, then `SystemPrompt`, then `ToolRuntime`, then
+  the line's own provider.
+- **The provider belongs to the line.** Selecting a root (`setRoot`) and selecting
+  an executor (`setExecutor`) are separate packages, and which of them exists is a
+  property of the build: `dsh-tool-registry-native` starts at `0.2.3-alpha.3`,
+  `dsh-tool-executor-native` stops at `0.2.2-rc.5`.
+- **The tool call follows the line's own contract.** `0.2.2-rc.5` and later take
+  `{calls: [{id, name, arguments}]}` and settle
+  `{results: [{callId, result}], additionalContexts, concluded}`; `0.2.1-alpha.2`
+  took the single call and returned its result. `callTool` in `test/harness.mjs`
+  chooses by the selectors the service exposes, because handing either line the
+  other shape is a `TypeError` inside the core that reads as a failure of the
+  tool rather than of the call.
+
+The three skipped arms are the ones about **the row the launcher switched off**.
+Their subject is a `--patch` row with no `name` at all: `prepareProfileEntries`
+refuses it by setting `disabled: true`, and the doctor reports that refusal as a
+decision rather than a failure. Loader `1.1.0` accepts such a row as written;
+loader `1.2.0-alpha.2` validates `name` on create and refuses it, so on that line
+the state cannot be constructed in the first place. The arms skip with that
+reason, and the probe prints the count — `PASS (3 skipped)` — because "every arm
+ran" and "every arm that could run passed" are different readings.
+
+The two consumers of the peer range disagree about prereleases, which is why each
+measured line carries its own segment. npm reads a range strictly: another
+`0.2.x` prerelease is admitted only when the comparator set names a prerelease on
+that same tuple. The compatibility gate that pnpm — and `dsh plugin add` —
+applies reads the same range with `includePrerelease: true` and admits more. So
+`>=0.2.2-rc.5 <0.2.3-0` and `>=0.2.3-alpha.3 <0.2.4-0` name the two builds above,
+and `>=4.2.0-alpha.2 <4.3.0-0` the cordis the second one runs, instead of nudging
+a threshold that would admit builds nobody ran.
 
 ## Development
 
@@ -408,7 +431,8 @@ npm run test:probe-lines       # install and test each supported line
 ```
 
 `npm test` mounts a real cordis context, the real loader, the real
-`SystemPrompt`, the real `ToolRuntime` and real fixture modules on disk. The
+`SessionProjectionRegistry`, `SystemPrompt` and `ToolRuntime`, the tool provider
+the line ships, and real fixture modules on disk. The
 incident is reproduced rather than simulated: two fixtures register the same tool
 name, the second one's registration throws out of its body, and the whole plugin
 goes down with that fiber. A control arm mounts everything **except** the doctor,

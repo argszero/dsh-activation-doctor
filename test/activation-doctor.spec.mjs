@@ -20,7 +20,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, it } from 'node:test'
-import { collideEntry, waitFor, world } from './harness.mjs'
+import { callTool, collideEntry, waitFor, world } from './harness.mjs'
 
 /** Every report file in the harness home, oldest first. */
 function reports(home) {
@@ -34,16 +34,6 @@ function reports(home) {
 function resultText(result) {
   const block = result.content?.[0]
   return block?.type === 'text' ? block.text : ''
-}
-
-/** Run one registered tool through the real registry. */
-function callTool(ctx, name, args = {}) {
-  return ctx.tools.execute({
-    signal: new AbortController().signal,
-    callId: `call-${Math.random().toString(36).slice(2)}`,
-    name,
-    arguments: args,
-  })
 }
 
 const worlds = []
@@ -317,12 +307,16 @@ describe('honesty about what it cannot do', () => {
 })
 
 describe('the row the launcher switched off', () => {
-  it('is reported for what it is, and not read as a decision', async () => {
+  it('is reported for what it is, and not read as a decision', async (t) => {
     // The row is the reported shape: a `--patch` row with no `name` at all, which
     // `prepareProfileEntries` refuses by setting `disabled: true` before the Loader
     // is handed it. The loader accepts it exactly as written — measured, not
     // assumed — so the harness reproduces the state the launcher leaves behind.
     const w = await makeWorld({ entries: [{ id: 'no-name-row', disabled: true }] })
+    if (w.refusedUnnamedRows.includes('no-name-row')) {
+      t.skip("this line's loader validates `name` on create, so the launcher's switched-off nameless row cannot exist here")
+      return
+    }
     assert.ok(
       await waitFor(() => w.stderr.text().includes('switched off by the launcher')),
       `the refusal is named on the terminal: ${w.stderr.text()}`,
@@ -342,19 +336,27 @@ describe('the row the launcher switched off', () => {
     assert.match(report, /name\.startsWith/)
   })
 
-  it('says nothing at all without the doctor — the control arm', async () => {
+  it('says nothing at all without the doctor — the control arm', async (t) => {
     const w = await makeWorld({ doctor: false, entries: [{ id: 'no-name-row', disabled: true }] })
+    if (w.refusedUnnamedRows.includes('no-name-row')) {
+      t.skip("this line's loader validates `name` on create, so the launcher's switched-off nameless row cannot exist here")
+      return
+    }
     // The row is in the tree, switched off, exactly as the launcher left it.
     assert.equal(w.ctx.loader.resolve('no-name-row').disabled, true)
     assert.equal(w.stderr.text(), '', 'the loader prints nothing for a row it never imported')
     assert.equal(existsSync(join(w.home, 'logs')), false, 'and files nothing')
   })
 
-  it('can be switched off, and then claims nothing about a refusal', async () => {
+  it('can be switched off, and then claims nothing about a refusal', async (t) => {
     const w = await makeWorld({
       entries: [{ id: 'no-name-row', disabled: true }],
       config: { denial: false },
     })
+    if (w.refusedUnnamedRows.includes('no-name-row')) {
+      t.skip("this line's loader validates `name` on create, so the launcher's switched-off nameless row cannot exist here")
+      return
+    }
     // Turned off, it neither reports the row nor reports a clean bill for it.
     assert.ok(await waitFor(() => reports(w.home).length === 0, 500))
     assert.equal(w.stderr.text(), '')
@@ -394,17 +396,20 @@ describe('the package itself', () => {
     const cordis = manifest.peerDependencies['@deepseek-ai/cordis']
     assert.ok(satisfies('4.0.4', cordis), 'the rc line is admitted')
     assert.ok(satisfies('4.0.5-alpha.1', cordis), 'the alpha line is admitted')
+    assert.ok(satisfies('4.2.0-alpha.3', cordis), 'the alpha-3 line\'s cordis is admitted')
     const tools = manifest.peerDependencies['@deepseek-ai/dsh-tools']
-    for (const version of ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-alpha.2']) {
+    for (const version of ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-alpha.2', '0.2.2-rc.5', '0.2.3-alpha.3']) {
       assert.ok(satisfies(version, tools), `${version} is admitted`)
     }
-    // The range is the measured set, so a line the probe has not passed stays
-    // out of it — and semver's prerelease rule is what keeps it out: `0.2.x-pre`
-    // matches `>=0.2.1-alpha.1 <0.3.0` only when its own tuple is `0.2.1`. This
-    // assertion is a tripwire, not a preference: widening the range has to come
-    // with the probe result that justifies it, which is why it fails here first.
-    for (const version of ['0.2.2-rc.5', '0.2.3-alpha.3']) {
-      assert.equal(satisfies(version, tools), false, `${version} is not admitted until the probe passes`)
+    // The range is the measured set, so a build nobody probed stays out of it, and
+    // semver's own prerelease rule is what keeps it out: a `0.2.x-pre` matches a
+    // segment only when the comparator set names a prerelease on that same tuple.
+    // This assertion is a tripwire, not a preference — the two lines above are
+    // admitted because `scripts/probe-lines.mjs` now passes on them, and the two
+    // below stay out because nothing ran them. Widening further edits this arm in
+    // the same change as the probe result that justifies it.
+    for (const version of ['0.2.2-rc.4', '0.2.3-alpha.2']) {
+      assert.equal(satisfies(version, tools), false, `${version} is not admitted: no probe passed it`)
     }
   })
 
