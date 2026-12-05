@@ -1,5 +1,11 @@
 node_modules/
-lib/
 *.tgz
 tmp/
 *.log
+
+# `lib/` is committed: `dsh plugin add github:…` fetches this repository and runs
+# no build, so an entry point that only exists after `npm run build` is an entry
+# point nobody installing from git gets. What ships is committed instead — the
+# JavaScript npm publishes and the types beside it — and the compiler's source maps
+# stay out, because `files` does not publish them either.
+lib/**/*.map
