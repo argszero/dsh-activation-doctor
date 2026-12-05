@@ -361,6 +361,33 @@ The peer ranges admit the harness lines this package was measured against:
 pins the whole line, installs, builds and runs the suite — the range is a claim
 nobody ran until that passes.
 
+### The two current lines are reached, and not admitted
+
+The same script now pins `0.2.2-rc.5` and `0.2.3-alpha.3` — the builds the `next`
+and `alpha` dist-tags carried on 2026-12-05 — where it used to assemble a tree
+that was not that line at all: the loader was left to npm, which satisfied it from
+this package's own `devDependencies` (a 4.0.5-alpha build) under cordis 4.1.0, and
+two packages the line imports appear in no `dsh-agent` peer list the script reads.
+Both are pinned now, and both lines get as far as the suite and stop inside the
+harness:
+
+| line | how far it gets | what stops it |
+|---|---|---|
+| `0.2.2-rc.5` | the suite runs | the case that calls `activation_status` raises `TOOL_EXECUTOR_UNAVAILABLE`: a tool registry provider is its own package, and none is published for this line (`dsh-tool-registry-native` and `-ptc` start at `0.2.3-alpha.3`) |
+| `0.2.3-alpha.3` | the first test file | `ctx.tools` never comes up: this line wants `ctx.tools.setRoot()` from `@deepseek-ai/dsh-tool-registry-native`, and the harness does not mount it |
+
+Nothing here was seen failing in the plugin: the harness is what fails, before an
+assertion about the doctor runs. Both lines stay out of the peer ranges above
+until they pass there, because the range is the measured set.
+
+What "out" means here is worth stating exactly, because the two consumers of that
+range disagree about it. npm reads `>=0.2.1-alpha.1 <0.3.0` strictly: another
+`0.2.x` prerelease is admitted only when its own tuple is `0.2.1`, so it refuses
+both. The compatibility gate that pnpm — and `dsh plugin add` — applies reads the
+same range with `includePrerelease: true` and admits both. Admitting them on
+purpose is therefore not a threshold to nudge: it is one explicit segment per
+line, the same edit that brings that line's probe result with it.
+
 ## Development
 
 ```sh

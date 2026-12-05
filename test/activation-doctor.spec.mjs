@@ -398,6 +398,14 @@ describe('the package itself', () => {
     for (const version of ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-alpha.2']) {
       assert.ok(satisfies(version, tools), `${version} is admitted`)
     }
+    // The range is the measured set, so a line the probe has not passed stays
+    // out of it — and semver's prerelease rule is what keeps it out: `0.2.x-pre`
+    // matches `>=0.2.1-alpha.1 <0.3.0` only when its own tuple is `0.2.1`. This
+    // assertion is a tripwire, not a preference: widening the range has to come
+    // with the probe result that justifies it, which is why it fails here first.
+    for (const version of ['0.2.2-rc.5', '0.2.3-alpha.3']) {
+      assert.equal(satisfies(version, tools), false, `${version} is not admitted until the probe passes`)
+    }
   })
 
   it('creates its report directory mode 0700 even when it did not exist', async () => {
