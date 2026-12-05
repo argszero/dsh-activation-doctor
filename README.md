@@ -213,6 +213,16 @@ That command forwards to pnpm inside the profile directory, so `npm install
 @argszero/dsh-activation-doctor` run there is equivalent — a profile is an
 ordinary package with its own `package.json`.
 
+**Which build you get.** npm still serves `0.3.0`; everything this README
+describes is later than that. Until npm catches up, install from the tagged
+repository instead — the same command, a git spec:
+
+```sh
+dsh plugin --profile <name> add github:argszero/dsh-activation-doctor#v0.4.1
+```
+
+The built files are committed, so that install runs no build of its own.
+
 Then mount it, or apply the bundled patch, which mounts it and changes nothing
 else:
 
