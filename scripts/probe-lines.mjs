@@ -77,6 +77,14 @@ const COPIED = ['src', 'test', 'scripts', 'tsconfig.json', 'README.md', 'LICENSE
 const LOADER_FOR_CORDIS = [
   { cordis: '~4.0.5-alpha.1', loader: '1.0.6-alpha.1' },
   { cordis: '~4.0.4', loader: '1.0.5' },
+  // Read off each loader build's own `peerDependencies['@deepseek-ai/cordis']`,
+  // not off a dist-tag: `1.1.0` states `~4.1.0` and `1.2.0-alpha.2` states
+  // `~4.2.0-alpha.2`. Leaving these lines unmatched is not neutral — npm then
+  // satisfies the loader peer from this package's `devDependencies`, which is a
+  // 4.0.5-alpha build, and its `internal/config` handler reads `this.entry` on a
+  // null `this` under cordis 4.1.0. The suite dies before the first assertion.
+  { cordis: '~4.1.0', loader: '1.1.0' },
+  { cordis: '~4.2.0-alpha.2', loader: '1.2.0-alpha.2' },
 ]
 
 /**
@@ -88,7 +96,21 @@ const LOADER_FOR_CORDIS = [
  * `@deepseek-ai/dsh-tools` and the suite itself reach. A real deployment never
  * notices, because the profile's lockfile carries them.
  */
-const EXTRA = []
+const EXTRA = [
+  // Both were found the same way: install one line's declared graph, then walk
+  // every `@deepseek-ai/` specifier reached by `@deepseek-ai/dsh-llm` and
+  // `@deepseek-ai/dsh-workspace` (0.2.2-rc.5 and 0.2.3-alpha.3). `dsh-llm`'s
+  // build imports `@deepseek-ai/dsh-error`, and `dsh-workspace`'s imports
+  // `@deepseek-ai/dsh-storage-domain`; neither appears in the `dsh-agent` or
+  // `dsh-tools` peer lists this script reads, so both lines died in the first
+  // import rather than in an assertion.
+  //
+  // `@deepseek-ai/cordis-plugin-include` is missing from the same walk and is
+  // deliberately not listed: no entry point of `@deepseek-ai/cordis` imports it,
+  // so pinning it would add a package the suite never reaches.
+  '@deepseek-ai/dsh-error',
+  '@deepseek-ai/dsh-storage-domain',
+]
 
 /**
  * The newest published build of each `||` segment of a range.
